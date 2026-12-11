@@ -1,0 +1,48 @@
+name: qa-basic
+description: Short closed-book factual questions with stable, unambiguous answers.
+version: 1
+system: You are a precise assistant. Reply with the shortest correct answer, no explanation.
+prompt_template: |
+  Question: {question}
+  Answer:
+tasks:
+  - id: qa-001
+    question: What is the chemical symbol for gold?
+    answers: [Au]
+    tags: [science]
+  - id: qa-002
+    question: How many sides does a hexagon have?
+    answers: ["6", six]
+    tags: [math]
+  - id: qa-003
+    question: Which planet is closest to the Sun?
+    answers: [Mercury]
+    tags: [science]
+  - id: qa-004
+    question: What is the capital city of Japan?
+    answers: [Tokyo]
+    tags: [geography]
+  - id: qa-005
+    question: Who wrote the play "Romeo and Juliet"?
+    answers: [William Shakespeare, Shakespeare]
+    tags: [literature]
+  - id: qa-006
+    question: What is the boiling point of water at sea level in degrees Celsius?
+    answers: ["100", 100 degrees Celsius]
+    tags: [science]
+  - id: qa-007
+    question: What is the largest ocean on Earth?
+    answers: [Pacific Ocean, Pacific]
+    tags: [geography]
+  - id: qa-008
+    question: What is 12 multiplied by 12?
+    answers: ["144"]
+    tags: [math]
+  - id: qa-009
+    question: Which gas do plants absorb from the atmosphere for photosynthesis?
+    answers: [carbon dioxide, CO2]
+    tags: [science]
+  - id: qa-010
+    question: In which programming language is the CPython interpreter mainly written?
+    answers: [C]
+    tags: [computing]

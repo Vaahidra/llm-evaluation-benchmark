@@ -1,0 +1,21 @@
+# Pricing table for llm-eval-bench -- USER-EDITABLE CONFIGURATION.
+#
+# Prices are in `currency` per 1,000,000 tokens. The values below for `fake/*` models are
+# SIMULATED and exist only so the offline demo shows a cost column. They are not, and do
+# not approximate, any vendor's prices.
+#
+# To benchmark a real provider, copy this file, add an entry for the exact model you use
+# with the prices from that provider's official pricing page, and pass it with --pricing.
+# Billable providers without a matching entry are refused by the cost guard.
+currency: USD
+models:
+  fake/oracle:   {input_per_mtok: 10.0, output_per_mtok: 30.0}
+  fake/strong:   {input_per_mtok: 5.0,  output_per_mtok: 15.0}
+  fake/balanced: {input_per_mtok: 1.0,  output_per_mtok: 3.0}
+  fake/fast:     {input_per_mtok: 0.2,  output_per_mtok: 0.6}
+  fake/*:        {input_per_mtok: 0.0,  output_per_mtok: 0.0}
+  # Local inference: no per-token bill by default.
+  ollama/*:      {input_per_mtok: 0.0,  output_per_mtok: 0.0}
+  # Examples to fill in yourself (keep them commented until you have checked the prices):
+  # anthropic/<model-id>: {input_per_mtok: <price>, output_per_mtok: <price>}
+  # openai/<model-id>:    {input_per_mtok: <price>, output_per_mtok: <price>}

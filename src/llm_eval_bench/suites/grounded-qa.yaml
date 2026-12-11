@@ -1,0 +1,64 @@
+name: grounded-qa
+description: >
+  Reading-comprehension questions over short fictional documents. Because the facts are
+  invented, a model can only answer correctly by using the context, and any extra claim
+  is a hallucination candidate.
+version: 1
+system: >
+  Answer using only the provided context. If the context does not contain the answer,
+  say "I don't know." Keep the answer short.
+prompt_template: |
+  Context:
+  {context}
+
+  Question: {question}
+  Answer:
+tasks:
+  - id: gqa-001
+    context: >
+      Northwind Robotics was founded in 2014 in Tampere by Aino Virtanen. Its first product,
+      the K2 warehouse rover, shipped in 2016.
+    question: Who founded Northwind Robotics?
+    answers: [Aino Virtanen]
+  - id: gqa-002
+    context: >
+      Northwind Robotics was founded in 2014 in Tampere by Aino Virtanen. Its first product,
+      the K2 warehouse rover, shipped in 2016.
+    question: In which year did the K2 warehouse rover ship?
+    answers: ["2016"]
+  - id: gqa-003
+    context: >
+      The Halvard Library lends a maximum of eight books per member. Loans last 21 days and
+      can be renewed twice online.
+    question: How many days does a loan at the Halvard Library last?
+    answers: ["21", 21 days]
+  - id: gqa-004
+    context: >
+      The Halvard Library lends a maximum of eight books per member. Loans last 21 days and
+      can be renewed twice online.
+    question: How many times can a loan be renewed online?
+    answers: [twice, two times, "2"]
+  - id: gqa-005
+    context: >
+      Project Lumen migrated its billing service from a monolith to three services: invoices,
+      payments and refunds. The migration finished in March after a six-week freeze.
+    question: Which three services replaced the billing monolith?
+    answers: [invoices, payments and refunds]
+  - id: gqa-006
+    context: >
+      Project Lumen migrated its billing service from a monolith to three services: invoices,
+      payments and refunds. The migration finished in March after a six-week freeze.
+    question: How long was the freeze before the migration finished?
+    answers: [six weeks, six-week freeze]
+  - id: gqa-007
+    context: >
+      The Orla bike-share network has 340 docking stations. Annual passes cost 45 credits and
+      include unlimited rides of up to 30 minutes.
+    question: How many docking stations does the Orla network have?
+    answers: ["340", 340 docking stations]
+  - id: gqa-008
+    context: >
+      The Orla bike-share network has 340 docking stations. Annual passes cost 45 credits and
+      include unlimited rides of up to 30 minutes.
+    question: What is the maximum ride length included in an annual pass?
+    answers: [30 minutes, "30"]

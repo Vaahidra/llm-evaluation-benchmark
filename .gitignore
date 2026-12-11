@@ -1,0 +1,27 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+build/
+dist/
+
+# Tooling
+.pytest_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# Benchmark outputs
+results/
+examples/output/
+
+# Secrets and local config
+.env
+.env.*
+*.local.yaml
+
+# OS / editors
+.DS_Store
+.idea/
+.vscode/

@@ -33,15 +33,15 @@ class OpenAICompatibleProvider:
 
     def _get_client(self) -> Any:
         if self._client is None:
+            api_key = os.environ.get(self.api_key_env)
+            if not api_key:
+                raise RuntimeError(f"Environment variable {self.api_key_env} is not set")
             try:
                 import openai
             except ImportError as exc:  # pragma: no cover - depends on environment
                 raise ImportError(
                     "OpenAICompatibleProvider needs the 'openai' package: uv sync --extra openai"
                 ) from exc
-            api_key = os.environ.get(self.api_key_env)
-            if not api_key:
-                raise RuntimeError(f"Environment variable {self.api_key_env} is not set")
             self._client = openai.OpenAI(api_key=api_key, base_url=self.base_url)
         return self._client
 

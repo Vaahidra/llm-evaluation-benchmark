@@ -82,3 +82,27 @@ def test_cli_estimate(tmp_path: Path, capsys) -> None:
 def test_cli_reports_bad_input(capsys) -> None:
     assert main(["run", "--suite", "missing-suite"]) == 1
     assert "Error" in capsys.readouterr().err
+
+
+def test_cli_run_with_concurrency_and_rate_limit_matches_sequential(tmp_path) -> None:
+    from llm_eval_bench.cli import main
+
+    base = ["run", "--provider", "fake:oracle", "--suite", "qa-basic"]
+    assert main([*base, "--out", str(tmp_path / "seq")]) == 0
+    assert (
+        main([*base, "--concurrency", "4", "--rate-limit", "1000", "--out", str(tmp_path / "par")])
+        == 0
+    )
+    import json
+
+    seq = json.loads((tmp_path / "seq" / "results.json").read_text())
+    par = json.loads((tmp_path / "par" / "results.json").read_text())
+    assert seq["items"] == par["items"]
+
+
+def test_cli_rejects_invalid_concurrency(tmp_path, capsys) -> None:
+    from llm_eval_bench.cli import main
+
+    code = main(["run", "--provider", "fake:oracle", "--concurrency", "0", "--out", str(tmp_path)])
+    assert code == 1
+    assert "concurrency" in capsys.readouterr().err

@@ -2,20 +2,22 @@
 
 from __future__ import annotations
 
+import asyncio
 import math
 import time
 from collections import defaultdict
-from collections.abc import Callable, Sequence
+from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass, field
 
-from llm_eval_bench.budget import CostEstimate, CostGuard
+from llm_eval_bench.budget import BudgetExceededError, CostEstimate, CostGuard
+from llm_eval_bench.concurrency import RateLimiter
 from llm_eval_bench.grounding import check_grounding
 from llm_eval_bench.judge import Judge
 from llm_eval_bench.metrics import exact_match, token_f1
 from llm_eval_bench.pricing import PricingTable
 from llm_eval_bench.providers.base import ModelProvider, ProviderRequest
 from llm_eval_bench.stats import mean, percentile
-from llm_eval_bench.tasks import TaskSuite
+from llm_eval_bench.tasks import Task, TaskSuite
 
 RANKABLE = ("f1", "exact_match", "judge", "grounding")
 
@@ -27,8 +29,19 @@ class RunConfig:
     budget: float = 0.0
     grounding_threshold: float = 0.6
     rank_by: str = "f1"
+    concurrency: int = 1  # max in-flight calls per provider
+    requests_per_second: float | None = None  # per-provider rate limit; None = unlimited
+
+    @property
+    def is_concurrent(self) -> bool:
+        return self.concurrency > 1 or self.requests_per_second is not None
 
     def __post_init__(self) -> None:
+        if self.concurrency < 1:
+            raise ValueError("concurrency must be at least 1")
+        rps = self.requests_per_second
+        if rps is not None and not (math.isfinite(rps) and rps > 0):
+            raise ValueError("requests_per_second must be a positive, finite number")
         if self.max_tokens <= 0:
             raise ValueError("max_tokens must be positive")
         if self.rank_by not in RANKABLE:
@@ -123,20 +136,98 @@ def summarise(items: Sequence[ItemResult], provider: str, suite: str) -> Summary
     )
 
 
-def run_benchmark(
+@dataclass(frozen=True)
+class _Context:
+    """Per-run state shared by every item evaluation."""
+
+    config: RunConfig
+    guard: CostGuard
+    judge: Judge | None
+    judge_provider: ModelProvider | None
+    clock: Callable[[], float]
+
+
+def _evaluate(ctx: _Context, provider: ModelProvider, suite: TaskSuite, task: Task) -> ItemResult:
+    """Run one task on one provider. Provider errors become an item; budget errors propagate."""
+    config, guard, judge, clock = ctx.config, ctx.guard, ctx.judge, ctx.clock
+    request = ProviderRequest(
+        prompt=suite.render(task),
+        system=suite.system,
+        max_tokens=config.max_tokens,
+        temperature=config.temperature,
+        metadata={"task_id": task.id, "suite": suite.name},
+    )
+    started = clock()
+    try:
+        completion = provider.complete(request)
+    except Exception as exc:  # noqa: BLE001 - one failure must not kill the run
+        return ItemResult(
+            provider=provider.name,
+            suite=suite.name,
+            task_id=task.id,
+            prediction="",
+            references=list(task.answers),
+            latency_ms=round((clock() - started) * 1000, 3),
+            input_tokens=0,
+            output_tokens=0,
+            cost=0.0,
+            exact_match=0.0,
+            f1=0.0,
+            error=f"{type(exc).__name__}: {exc}",
+        )
+    measured_ms = (clock() - started) * 1000
+    latency = completion.latency_ms if completion.latency_ms is not None else measured_ms
+    cost = guard.cost_of(provider, completion.input_tokens, completion.output_tokens)
+    guard.charge(provider, cost)
+
+    item = ItemResult(
+        provider=provider.name,
+        suite=suite.name,
+        task_id=task.id,
+        prediction=completion.text.strip(),
+        references=list(task.answers),
+        latency_ms=round(latency, 3),
+        input_tokens=completion.input_tokens,
+        output_tokens=completion.output_tokens,
+        cost=round(cost, 8),
+        exact_match=exact_match(completion.text, task.answers),
+        f1=round(token_f1(completion.text, task.answers), 4),
+    )
+    if task.context:
+        grounding = check_grounding(
+            completion.text, task.context, threshold=config.grounding_threshold
+        )
+        item.grounding_score = grounding.score
+        item.hallucinated = grounding.hallucinated
+    if judge is not None:
+        verdict = judge.evaluate(
+            question=task.question,
+            answer=item.prediction,
+            references=task.answers,
+            context=task.context,
+        )
+        item.judge_score = round(verdict.score, 4)
+        if ctx.judge_provider is not None and verdict.completion is not None:
+            guard.charge(
+                ctx.judge_provider,
+                guard.cost_of(
+                    ctx.judge_provider,
+                    verdict.completion.input_tokens,
+                    verdict.completion.output_tokens,
+                ),
+            )
+    return item
+
+
+def _prepare(
     suites: Sequence[TaskSuite],
     providers: Sequence[ModelProvider],
-    *,
-    config: RunConfig | None = None,
-    pricing: PricingTable | None = None,
-    judge: Judge | None = None,
-    clock: Callable[[], float] = time.perf_counter,
-) -> BenchmarkResult:
-    """Run every suite against every provider.
-
-    The cost guard is checked before the first call and after every billable call.
-    Provider exceptions are recorded per item and do not stop the run; budget violations do.
-    """
+    config: RunConfig | None,
+    pricing: PricingTable | None,
+    judge: Judge | None,
+    clock: Callable[[], float],
+) -> tuple[_Context, CostEstimate, list[str]]:
+    """Validate inputs and run the pre-flight cost check."""
     if not suites:
         raise ValueError("at least one suite is required")
     if not providers:
@@ -157,91 +248,23 @@ def run_benchmark(
         judge_max_tokens=getattr(judge, "max_tokens", 128),
     )
     guard.check(estimate)
+    return _Context(config, guard, judge, judge_provider, clock), estimate, names
 
-    items: list[ItemResult] = []
-    for provider in providers:
-        for suite in suites:
-            for task in suite.tasks:
-                request = ProviderRequest(
-                    prompt=suite.render(task),
-                    system=suite.system,
-                    max_tokens=config.max_tokens,
-                    temperature=config.temperature,
-                    metadata={"task_id": task.id, "suite": suite.name},
-                )
-                started = clock()
-                try:
-                    completion = provider.complete(request)
-                except Exception as exc:  # noqa: BLE001 - one failure must not kill the run
-                    items.append(
-                        ItemResult(
-                            provider=provider.name,
-                            suite=suite.name,
-                            task_id=task.id,
-                            prediction="",
-                            references=list(task.answers),
-                            latency_ms=round((clock() - started) * 1000, 3),
-                            input_tokens=0,
-                            output_tokens=0,
-                            cost=0.0,
-                            exact_match=0.0,
-                            f1=0.0,
-                            error=f"{type(exc).__name__}: {exc}",
-                        )
-                    )
-                    continue
-                measured_ms = (clock() - started) * 1000
-                latency = (
-                    completion.latency_ms if completion.latency_ms is not None else measured_ms
-                )
-                cost = guard.cost_of(provider, completion.input_tokens, completion.output_tokens)
-                guard.charge(provider, cost)
 
-                item = ItemResult(
-                    provider=provider.name,
-                    suite=suite.name,
-                    task_id=task.id,
-                    prediction=completion.text.strip(),
-                    references=list(task.answers),
-                    latency_ms=round(latency, 3),
-                    input_tokens=completion.input_tokens,
-                    output_tokens=completion.output_tokens,
-                    cost=round(cost, 8),
-                    exact_match=exact_match(completion.text, task.answers),
-                    f1=round(token_f1(completion.text, task.answers), 4),
-                )
-                if task.context:
-                    grounding = check_grounding(
-                        completion.text, task.context, threshold=config.grounding_threshold
-                    )
-                    item.grounding_score = grounding.score
-                    item.hallucinated = grounding.hallucinated
-                if judge is not None:
-                    verdict = judge.evaluate(
-                        question=task.question,
-                        answer=item.prediction,
-                        references=task.answers,
-                        context=task.context,
-                    )
-                    item.judge_score = round(verdict.score, 4)
-                    if judge_provider is not None and verdict.completion is not None:
-                        guard.charge(
-                            judge_provider,
-                            guard.cost_of(
-                                judge_provider,
-                                verdict.completion.input_tokens,
-                                verdict.completion.output_tokens,
-                            ),
-                        )
-                items.append(item)
-
+def _assemble(
+    ctx: _Context,
+    suites: Sequence[TaskSuite],
+    names: list[str],
+    items: list[ItemResult],
+    estimate: CostEstimate,
+) -> BenchmarkResult:
     result = BenchmarkResult(
-        config=config,
+        config=ctx.config,
         suites=[s.name for s in suites],
         providers=names,
         items=items,
         estimate=estimate,
-        judge=judge.name if judge else None,
+        judge=ctx.judge.name if ctx.judge else None,
     )
     grouped: dict[tuple[str, str], list[ItemResult]] = defaultdict(list)
     for item in items:
@@ -251,3 +274,92 @@ def run_benchmark(
         for suite in suites:
             result.summaries.append(summarise(grouped[(name, suite.name)], name, suite.name))
     return result
+
+
+def run_benchmark(
+    suites: Sequence[TaskSuite],
+    providers: Sequence[ModelProvider],
+    *,
+    config: RunConfig | None = None,
+    pricing: PricingTable | None = None,
+    judge: Judge | None = None,
+    clock: Callable[[], float] = time.perf_counter,
+) -> BenchmarkResult:
+    """Run every suite against every provider.
+
+    The cost guard is checked before the first call and after every billable call.
+    Provider exceptions are recorded per item and do not stop the run; budget violations do.
+    When ``config.concurrency > 1`` or a rate limit is set, the run is delegated to
+    :func:`run_benchmark_async` (this function then must not be called from a running event loop).
+    """
+    if config is not None and config.is_concurrent:
+        return asyncio.run(
+            run_benchmark_async(
+                suites, providers, config=config, pricing=pricing, judge=judge, clock=clock
+            )
+        )
+    ctx, estimate, names = _prepare(suites, providers, config, pricing, judge, clock)
+    items = [
+        _evaluate(ctx, provider, suite, task)
+        for provider in providers
+        for suite in suites
+        for task in suite.tasks
+    ]
+    return _assemble(ctx, suites, names, items, estimate)
+
+
+async def run_benchmark_async(
+    suites: Sequence[TaskSuite],
+    providers: Sequence[ModelProvider],
+    *,
+    config: RunConfig | None = None,
+    pricing: PricingTable | None = None,
+    judge: Judge | None = None,
+    clock: Callable[[], float] = time.perf_counter,
+    limiter_clock: Callable[[], float] = time.monotonic,
+    sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
+) -> BenchmarkResult:
+    """Concurrent variant of :func:`run_benchmark`.
+
+    Providers stay synchronous: each call runs in a worker thread. Per provider, at most
+    ``config.concurrency`` calls are in flight and call starts are spaced by
+    ``1 / config.requests_per_second``. Providers run in parallel with each other.
+    Items are returned in the same order as the sequential runner, so results are identical
+    for deterministic providers. On a budget violation no new call is started and pending
+    work is cancelled; calls already in flight (at most ``concurrency`` per provider) finish,
+    so the overshoot is bounded.
+    """
+    ctx, estimate, names = _prepare(suites, providers, config, pricing, judge, clock)
+    cfg = ctx.config
+    semaphores = {p.name: asyncio.Semaphore(cfg.concurrency) for p in providers}
+    limiters = {
+        p.name: RateLimiter(cfg.requests_per_second, clock=limiter_clock, sleep=sleep)
+        for p in providers
+    }
+    aborted = asyncio.Event()
+
+    async def one(provider: ModelProvider, suite: TaskSuite, task: Task) -> ItemResult:
+        async with semaphores[provider.name]:
+            await limiters[provider.name].acquire()
+            if aborted.is_set():
+                raise asyncio.CancelledError
+            try:
+                return await asyncio.to_thread(_evaluate, ctx, provider, suite, task)
+            except BudgetExceededError:
+                aborted.set()
+                raise
+
+    tasks = [
+        asyncio.ensure_future(one(provider, suite, task))
+        for provider in providers
+        for suite in suites
+        for task in suite.tasks
+    ]
+    try:
+        items = list(await asyncio.gather(*tasks))
+    except BaseException:
+        for t in tasks:
+            t.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+        raise
+    return _assemble(ctx, suites, names, items, estimate)

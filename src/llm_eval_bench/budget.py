@@ -16,6 +16,7 @@ Non-billable providers (the fake model, local Ollama by default) are never block
 from __future__ import annotations
 
 import math
+import threading
 from collections.abc import Sequence
 from dataclasses import dataclass
 
@@ -69,6 +70,7 @@ class CostGuard:
         self.pricing = pricing
         self.budget = float(budget)
         self.spent = 0.0
+        self._lock = threading.Lock()  # charge() is called from worker threads
 
     def cost_of(self, provider: ModelProvider, input_tokens: int, output_tokens: int) -> float:
         price = self.pricing.lookup(provider.pricing_key)
@@ -137,8 +139,10 @@ class CostGuard:
         """Record the actual cost of a call; abort once the budget is exceeded."""
         if not provider.billable:
             return
-        self.spent += cost
-        if self.spent > self.budget:
+        with self._lock:
+            self.spent += cost
+            spent = self.spent
+        if spent > self.budget:
             raise BudgetExceededError(
-                f"Actual spend {self.spent:.4f} exceeded the budget {self.budget:.4f}; run aborted."
+                f"Actual spend {spent:.4f} exceeded the budget {self.budget:.4f}; run aborted."
             )

@@ -13,7 +13,7 @@ Each task is scoped to roughly one day of work. Priority: P1 (next), P2 (soon), 
 
 ## Phase 2 - Speed and statistical rigour
 
-- [ ] Async runner with bounded concurrency and a per-provider rate limit (P1)
+- [x] Async runner with bounded concurrency and a per-provider rate limit (P1)
 - [ ] On-disk response cache keyed by a hash of provider, model, prompt and parameters (P1)
 - [ ] Bootstrap 95% confidence intervals for EM/F1 and latency, shown in the leaderboard (P1)
 - [ ] Retries with exponential backoff and timeout/error classification in item results (P2)

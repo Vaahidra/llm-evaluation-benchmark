@@ -57,6 +57,19 @@ def build_parser() -> argparse.ArgumentParser:
     run.add_argument("--out", type=Path, default=Path("results"), help="output directory")
     run.add_argument("--rank-by", choices=RANKABLE, default="f1")
     run.add_argument("--temperature", type=float, default=0.0)
+    run.add_argument(
+        "--concurrency",
+        type=int,
+        default=1,
+        help="max in-flight calls per provider (default 1: sequential)",
+    )
+    run.add_argument(
+        "--rate-limit",
+        type=float,
+        default=None,
+        metavar="RPS",
+        help="max requests per second, applied to each provider (default: unlimited)",
+    )
 
     estimate = sub.add_parser("estimate", help="print the worst-case cost estimate only")
     _add_common(estimate)
@@ -116,6 +129,8 @@ def _cmd_run(args: argparse.Namespace) -> int:
         temperature=args.temperature,
         budget=args.budget,
         rank_by=args.rank_by,
+        concurrency=args.concurrency,
+        requests_per_second=args.rate_limit,
     )
     result = run_benchmark(
         suites,

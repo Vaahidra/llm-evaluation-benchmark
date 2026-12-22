@@ -97,6 +97,17 @@ uv run llm-eval-bench estimate --provider anthropic:<model-id> --pricing my-pric
 uv run llm-eval-bench run      --provider anthropic:<model-id> --pricing my-pricing.yaml --budget 0.50
 ```
 
+Speed up real runs with bounded concurrency and a per-provider rate limit:
+
+```bash
+uv run llm-eval-bench run --provider ollama:<model> --concurrency 8 --rate-limit 5
+```
+
+`--concurrency N` allows at most N in-flight calls per provider; `--rate-limit RPS` spaces call
+starts by `1/RPS` seconds for each provider. Providers run in parallel with each other, and the
+results are ordered exactly like a sequential run. On a budget violation no new call starts, but
+calls already in flight (at most N per provider) finish, so spend can overshoot by that much.
+
 The estimate assumes every answer uses `--max-tokens`, so it is an upper bound. Exit code
 `2` means the cost guard refused the run. Local Ollama models are free by default
 (`ollama:<model>`, `--ollama-host` to point at another machine).
@@ -124,8 +135,8 @@ Run it with `uv run llm-eval-bench run --suite path/to/my-suite.yaml`.
   plurals. Treat it as a cheap screen, and use an LLM judge or an NLI model for real decisions.
 - Token counts for the cost estimate use a 4-characters-per-token approximation; actual
   billing uses the counts reported by the provider.
-- Calls are sequential for now. Async concurrency, caching and confidence intervals are on the
-  [roadmap](ROADMAP.md).
+- Calls are sequential unless you pass `--concurrency` / `--rate-limit` (see below). Caching and
+  confidence intervals are on the [roadmap](ROADMAP.md).
 
 ## Project layout
 
@@ -140,7 +151,8 @@ src/llm_eval_bench/
   judge.py          Judge protocol, reference and LLM judges
   pricing.py        pricing table
   budget.py         cost guard
-  runner.py         benchmark loop and aggregation
+  runner.py         benchmark loops (sequential + async) and aggregation
+  concurrency.py    per-provider rate limiter
   report.py         JSON and Markdown output
   cli.py            llm-eval-bench command
 tests/              offline test suite (network disabled)

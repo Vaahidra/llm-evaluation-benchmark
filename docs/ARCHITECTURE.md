@@ -38,7 +38,8 @@ sequenceDiagram
 | `judge.py` | `Judge` protocol, `ReferenceF1Judge`, `LLMJudge` |
 | `pricing.py` | Pricing table from YAML, wildcard lookup, validation |
 | `budget.py` | `CostGuard`: worst-case pre-flight estimate and in-flight spend tracking |
-| `runner.py` | Benchmark loop, error isolation, aggregation and ranking |
+| `runner.py` | Sequential and async benchmark loops, error isolation, aggregation and ranking |
+| `concurrency.py` | `RateLimiter`: FIFO slot reservation spacing call starts per provider |
 | `report.py` | Strict JSON serialisation and Markdown leaderboard |
 | `cli.py` | `llm-eval-bench` command (`list-suites`, `run`, `estimate`) |
 
@@ -61,6 +62,12 @@ response parsing is tested without the SDK.
 **Latency source.** If a provider reports latency (the fake one does), the runner uses it;
 otherwise it measures wall-clock time with an injectable clock. That keeps offline numbers
 reproducible while real runs measure what users actually wait for.
+
+**Concurrency without async providers.** `run_benchmark_async` keeps the synchronous
+`ModelProvider` protocol and runs each call in a worker thread, bounded by a per-provider
+semaphore and spaced by a per-provider `RateLimiter`. Both runners share `_evaluate`, so a
+concurrent run yields the same items, in the same order, as a sequential one. `CostGuard.charge`
+is lock-protected; after a budget violation no new call starts.
 
 **Errors are data.** A provider exception is recorded on the item (`error` field) and counts
 as a zero-quality answer, so a failing model cannot rank above a working one. Latency
